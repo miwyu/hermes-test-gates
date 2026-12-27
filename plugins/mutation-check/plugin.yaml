@@ -1,0 +1,15 @@
+name: mutation-check
+version: 0.1.0
+description: >-
+  After a green pytest run, mutate the Python files edited in this session on a scratch copy
+  and append surviving mutants to the test result the model is about to read.
+  Stdlib only, fail-open, never touches the working tree.
+author: Minamizawa Yuu (miwyu)
+license: MIT
+homepage: https://github.com/miwyu/hermes-test-gates
+python_runtime: external
+tags: [mutation-testing, testing, pytest, quality-gate, hooks]
+provides_tools: []
+provides_hooks:
+  - transform_tool_result
+provides_middleware: []

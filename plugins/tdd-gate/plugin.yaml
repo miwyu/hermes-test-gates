@@ -1,0 +1,16 @@
+name: tdd-gate
+version: 0.2.3
+description: >-
+  Enforce TDD discipline at the moment production code is edited via Hermes tool hooks,
+  rather than relying on the model to remember a skill. Ships in nudge-only mode by default
+  with an opt-in strict RED-window mode. Stdlib only, fail-open.
+author: Minamizawa Yuu (miwyu)
+license: MIT
+homepage: https://github.com/miwyu/hermes-test-gates
+python_runtime: external
+tags: [tdd, testing, quality-gate, hooks]
+provides_tools: []
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call
+provides_middleware: []
