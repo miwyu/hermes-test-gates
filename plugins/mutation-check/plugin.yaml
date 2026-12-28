@@ -1,9 +1,9 @@
 name: mutation-check
-version: 0.1.0
+version: 0.2.0
 description: >-
-  After a green pytest run, mutate the Python files edited in this session on a scratch copy
-  and append surviving mutants to the test result the model is about to read.
-  Stdlib only, fail-open, never touches the working tree.
+  Opt-in for explicitly trusted Git roots on POSIX. After a recognized full pytest run,
+  check the baseline and mutations on a scratch copy. Tests run with user permissions;
+  the copy is not a sandbox. Stdlib only, fail-open.
 author: Minamizawa Yuu (miwyu)
 license: MIT
 homepage: https://github.com/miwyu/hermes-test-gates

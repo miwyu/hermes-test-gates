@@ -5,7 +5,7 @@
 - non-pytest command or no edit: None
 - the scratch copy's baseline decides green, not the output text (mixed output still reports; a red tree is
   skipped and tried again on the next run)
-- test files, repos without tests, files outside git, non-.py: not remembered
+- test files, repos without tests, files outside git, non-.py: never checked
 - the same file content is checked once; a new edit is checked again
 - skipped check (no report): None
 - any exception inside: None (fail-open)
@@ -37,12 +37,16 @@ RED = json.dumps({"output": "F.\n1 failed, 1 passed in 0.01s", "exit_code": 1})
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    # Keep the runner spy in this process. End-to-end tests use the real worker.
+    monkeypatch.setattr(mc, "_dispatch", mc._evaluate)
     calls = []
     monkeypatch.setattr(mc, "check", lambda root, rels, **kw: calls.append((Path(root), list(rels), kw)) or dict(DONE))
     monkeypatch.setattr(mc, "_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(mc, "_settings", lambda: {})
+    root = make_repo(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(mc, "_settings", lambda: {"trusted_roots": [str(root)]})
     mc._state.clear()
-    return make_repo(tmp_path), calls
+    return root, calls
 
 
 def edit(root, rel="fees.py", sid="s1"):
@@ -178,9 +182,10 @@ def test_event_is_logged(env, tmp_path):
 
 def test_end_to_end_with_real_runner(tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(mc, "_settings", lambda: {"python": sys.executable, "scratch": str(tmp_path / "scratch")})
+    monkeypatch.setattr(mc, "_settings", lambda: {"trusted_roots": [str(root)], "python": sys.executable, "scratch": str(tmp_path / "scratch")})
     mc._state.clear()
     root = make_repo(tmp_path)
+    monkeypatch.chdir(root)
     edit(root)
     out = json.loads(pytest_run())["output"]
     assert "fees.py:2  <= -> ==" in out
@@ -191,3 +196,122 @@ def test_register_wires_the_transform_hook():
     seen = []
     mc.register(type("Ctx", (), {"register_hook": lambda self, name, cb: seen.append((name, cb))})())
     assert seen == [("transform_tool_result", mc.on_transform)]
+
+
+@pytest.mark.parametrize('cmd', ['pytest --version', 'pytest --help', 'pytest --collect-only',
+    'echo pytest', '# pytest', 'pytest -k cost', 'pytest tests/unit', 'pytest tests/a.py::test_a',
+    'pytest -m unit', 'false && pytest', 'pytest | tee log', 'echo hi; pytest'])
+def test_no_broader_run(env, cmd):
+    root, calls = env
+    edit(root)
+    assert pytest_run(cmd=cmd) is None and not calls
+
+
+def test_requires_trust(env, monkeypatch):
+    root, calls = env
+    monkeypatch.setattr(mc, '_settings', lambda: {})
+    edit(root)
+    assert pytest_run() is None and not calls
+
+
+def test_run_target(env, tmp_path, monkeypatch):
+    root, calls = env
+    other = make_repo(tmp_path / 'z')
+    monkeypatch.setattr(mc, '_settings', lambda: {'trusted_roots': [str(root), str(other)]})
+    edit(root); edit(other)
+    assert mc.on_transform('terminal', {'command': 'pytest', 'workdir': str(other)}, GREEN, session_id='s1')
+    assert calls[0][0] == other
+    assert pytest_run(cmd=f'cd {root} && pytest -q') and calls[1][0] == root
+    edit(root, sid='second')
+    assert pytest_run(sid='second') and len(calls) == 3
+
+
+@pytest.mark.parametrize('change', [dict(partial=True, checked=0), dict(timeouts=1), dict(errors=1), dict(checked=0)])
+def test_retry_incomplete(env, monkeypatch, change):
+    root, calls = env
+    responses = iter([dict(DONE, **change), dict(DONE)])
+    monkeypatch.setattr(mc, 'check', lambda *a, **kw: next(responses))
+    edit(root)
+    pytest_run()
+    assert pytest_run() and pytest_run() is None
+
+
+def test_recheck_test_only(env):
+    root, calls = env
+    edit(root)
+    assert pytest_run() and pytest_run() is None
+    (root / 'tests/test_fees.py').write_text(tc.STRONG)
+    assert pytest_run() and pytest_run() is None
+    (root / 'tests/new.py').write_text('def test_new(): pass')
+    assert pytest_run() and len(calls) == 3
+
+
+def test_first_suite_after_edit(env, monkeypatch):
+    root, calls = env
+    fresh = root.parent / 'fresh'
+    (fresh / '.git').mkdir(parents=True)
+    (fresh / 'fees.py').write_text(FEES)
+    monkeypatch.chdir(fresh)
+    monkeypatch.setattr(mc, '_settings', lambda: {'trusted_roots': [str(fresh)]})
+    edit(fresh)
+    assert pytest_run() is None
+    (fresh / 'test_new.py').touch()
+    assert pytest_run() and len(calls) == 1
+
+
+def test_hook_deadline_tree(tmp_path, monkeypatch):
+    import time
+    root = make_repo(tmp_path)
+    monkeypatch.chdir(root)
+    marker = tmp_path / 'late'
+    started = tmp_path / 'started'
+    slow = root / '.venv/bin/python'
+    slow.parent.mkdir(parents=True)
+    slow.write_text(f'#!/bin/sh\ntouch "{started}"\n(sleep 1; touch "{marker}") &\nwait\nexit 0\n')
+    slow.chmod(0o755)
+    monkeypatch.setattr(mc, '_home', lambda: tmp_path / 'home')
+    monkeypatch.setattr(mc, '_settings', lambda: {'trusted_roots': [str(root)], 'scratch': str(tmp_path / 's')})
+    monkeypatch.setattr(mc, 'BUDGET_S', 0.6)
+    mc._state.clear()
+    edit(root)
+    start = time.monotonic()
+    result = pytest_run()
+    elapsed = time.monotonic() - start
+    print('hook elapsed', elapsed)
+    assert started.exists() and elapsed < 0.85 and result is None
+    time.sleep(0.8)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize('command', ['cd "~" && pytest', 'cd . "&&" pytest', 'cd . && pytest # note'])
+def test_literal_cd_only(env, monkeypatch, command):
+    root, calls = env
+    monkeypatch.setenv('HOME', str(root))
+    edit(root)
+    assert pytest_run(cmd=command) is None and not calls
+    assert pytest_run(cmd='cd . && pytest') and len(calls) == 1
+
+
+@pytest.mark.parametrize('path', ['missing/..', 'fees.py/..', 'missing/../.', 'tests/../missing/..'])
+def test_failed_cd_never_dispatches(env, path, monkeypatch):
+    root, calls = env
+    dispatched = []
+    monkeypatch.setattr(mc, '_dispatch', lambda job: dispatched.append(job) or mc._evaluate(job))
+    edit(root)
+    assert pytest_run(cmd=f'cd {path} && pytest') is None
+    assert not dispatched and not calls
+    assert pytest_run(cmd='cd . && pytest') and len(calls) == 1
+
+
+@pytest.mark.parametrize('cmd, result', [
+    ('python -m py.test', GREEN), ('python3 -m py.test', GREEN),
+    ('python -m pytest', json.dumps({'exit_code': 1, 'output': 'No module named pytest'})),
+    ('pytest', json.dumps({'exit_code': 127, 'output': 'pytest: command not found'})),
+    ('pytest', 'blocked'), ('pytest', None), ('pytest', '{"output":"","exit_code":0}'),
+    ('pytest', json.dumps({'exit_code': 2, 'output': '1 passed in 0.1s'})),
+])
+def test_require_runner_evidence(env, cmd, result):
+    root, calls = env
+    edit(root)
+    assert pytest_run(result=result, cmd=cmd) is None and not calls
+    assert pytest_run(cmd='python -m pytest') and len(calls) == 1
