@@ -1,12 +1,12 @@
 name: hermes-test-gates
-description: Hook-enforced TDD nudge and post-green mutation checking for Hermes Agent (stdlib only, fail-open).
+description: Hook-enforced TDD nudge and opt-in mutation checking for trusted repositories on POSIX for Hermes Agent (stdlib only, fail-open).
 author: miwyu
-version: 0.1.0
+version: 0.2.0
 plugins:
   - repo: miwyu/hermes-test-gates
-    ref: 5e90b88d1e47bc82a534f64bd44f0235a8506928
+    ref: 4aae2025fc4e0b4f91f86f3fd10b0db0f9fce55b
     subdir: plugins/tdd-gate
   - repo: miwyu/hermes-test-gates
-    ref: 5e90b88d1e47bc82a534f64bd44f0235a8506928
+    ref: 4aae2025fc4e0b4f91f86f3fd10b0db0f9fce55b
     subdir: plugins/mutation-check
 skills: []
