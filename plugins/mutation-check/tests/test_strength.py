@@ -159,12 +159,16 @@ GREEN = json.dumps({"output": "2 passed in 0.01s", "exit_code": 0})
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    # Keep the runner spy in this process. End-to-end tests use the real worker.
+    monkeypatch.setattr(mc, "_dispatch", mc._evaluate)
     calls = []
     monkeypatch.setattr(mc, "check", lambda root, rels, **kw: calls.append((Path(root), list(rels), kw)) or dict(DONE))
     monkeypatch.setattr(mc, "_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(mc, "_settings", lambda: {})
+    root = make_repo(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(mc, "_settings", lambda: {"trusted_roots": [str(root)]})
     mc._state.clear()
-    return make_repo(tmp_path), calls, tmp_path / "home/logs/mutation-check.jsonl"
+    return root, calls, tmp_path / "home/logs/mutation-check.jsonl"
 
 
 def hook(tool, **args):
@@ -205,7 +209,7 @@ def test_relative_path_resolves_against_the_working_dir(env, monkeypatch):
 
 def test_settings_python_and_scratch_reach_check(env, monkeypatch, tmp_path):
     root, calls, _ = env
-    monkeypatch.setattr(mc, "_settings", lambda: {"python": "/x/python", "scratch": str(tmp_path / "s"), "other": 1})
+    monkeypatch.setattr(mc, "_settings", lambda: {"trusted_roots": [str(root)], "python": "/x/python", "scratch": str(tmp_path / "s"), "other": 1})
     hook("patch", path=str(root / "fees.py"))
     hook("terminal", command="pytest -q")
     kw = calls[0][2]
@@ -226,5 +230,5 @@ def test_relative_path_uses_the_task_dir_from_hermes_not_the_process_cwd(env, mo
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
     mc.on_transform(tool_name="patch", args={"path": "fees.py"}, result="ok", session_id="s1", task_id="t9")
-    assert hook("terminal", command="pytest -q") is not None
-    assert calls[0][0].resolve() == root.resolve() and seen == ["t9"]
+    assert mc.on_transform("terminal", {"command": "pytest -q"}, GREEN, task_id="t9", session_id="s1")
+    assert calls[0][0].resolve() == root.resolve() and seen == ["t9", "t9"]

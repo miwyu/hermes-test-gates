@@ -4,7 +4,7 @@
 - strong tests: only the equivalent mutant survives
 - failing baseline: skipped, nothing reported
 - exhausted budget: partial result, checked < total
-- a mutant that never finishes is stopped and counted as killed
+- a mutant that never finishes is stopped and reported separately
 - changed_lines: only the lines changed against HEAD; an untracked file gives None (= all lines)
 - render: lists changed-line survivors, says partial when partial, empty string when skipped
 """
@@ -90,13 +90,14 @@ def test_exhausted_budget_gives_partial(tmp_path):
         assert res["partial"]
 
 
-def test_endless_mutant_is_stopped_and_counted_killed(tmp_path):
+def test_endless_mutant_is_stopped_not_killed(tmp_path):
     src = "def fee(days, member):\n    n = 0\n    while days != 0:\n        days -= 1\n        n += 3\n    return n\n"
     tests = "from fees import fee\n\ndef test_loop():\n    assert fee(3, False) == 9\n    assert fee(0, False) == 0\n"
     res = mc.check(make_repo(tmp_path, tests=tests, src=src), ["fees.py"], python=sys.executable,
                    scratch=tmp_path / "scratch", mutant_timeout_s=1.5)
     assert res["status"] == "done" and res["timeouts"] >= 1
-    assert res["killed"] >= res["timeouts"]
+    assert res["killed"] + len(res["survivors"]) + res["timeouts"] == res["checked"]
+    assert "timeout" in mc.render(res)
 
 
 def test_changed_lines(tmp_path):
@@ -116,3 +117,42 @@ def test_render(tmp_path):
     assert mc.render({"status": "skipped", "reason": "x", "survivors": []}) == ""
     none = mc.render({**res, "survivors": []})
     assert "no survivors" in none
+
+
+def test_runner_outcomes(tmp_path, monkeypatch):
+    root = make_repo(tmp_path, src="a = 0\nb = 1\nc = 2\nd = 3\n")
+    from types import SimpleNamespace
+    codes = iter([0, 0, 1, 2, 5])
+    monkeypatch.setattr(mc.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=next(codes)))
+    res = mc.check(root, ['fees.py'], python=sys.executable, scratch=tmp_path / 'scratch')
+    assert res['killed'] == 1 and len(res['survivors']) == 1 and res['errors'] == 2
+    assert '2 error' in mc.render(res)
+    text = mc.render(dict(res, checked=0, killed=0, survivors=[], errors=0, partial=True))
+    assert '4 unchecked' in text and 'no survivors' not in text
+
+
+def test_lazy_budget(tmp_path, monkeypatch):
+    import time
+    root = make_repo(tmp_path, src=''.join(f'x{i}={i}\n' for i in range(400)))
+    events = []
+    original = mc.ast.unparse
+
+    def generate(tree):
+        events.append('generate')
+        return original(tree)
+
+    def runner(*args):
+        events.append('run')
+        if len(events) > 1:
+            time.sleep(0.03)
+        return 'pass'
+
+    monkeypatch.setattr(mc.ast, 'unparse', generate)
+    monkeypatch.setattr(mc, 'run_tests', runner)
+    start = time.monotonic()
+    res = mc.check(root, ['fees.py'], python=sys.executable, scratch=tmp_path / 'scratch',
+                   budget_s=0.5, mutant_timeout_s=0.05)
+    elapsed = time.monotonic() - start
+    print('lazy elapsed', elapsed, 'checked', res['checked'])
+    assert events[:3] == ['run', 'generate', 'run']
+    assert 0 < res['checked'] < res['total'] == 400 and res['partial'] and elapsed < 0.8

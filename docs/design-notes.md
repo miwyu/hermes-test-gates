@@ -14,7 +14,7 @@
 `tdd-gate` tracks a small per-session state machine:
 - `loaded: bool` — whether `skill_view(name="test-driven-development")` has been called.
 - `nudged: bool` — whether the one-time load gate has already fired.
-- `window: "closed" | "open"` — RED window for Stage 2 (`open` after a failing test run, `closed` after a passing test run).
+- `windows: dict[Path, str]` — per-Git-root RED window for Stage 2 (`open` after a failing test run, `closed` after a passing test run).
 - `mode: "tdd" | "refactor" | "off"` — active enforcement mode.
 - `blocks: int` — hard cap (`MAX_BLOCKS = 6`) to prevent deadlocks.
 

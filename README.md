@@ -1,11 +1,13 @@
 # hermes-test-gates
 
+> **Pack 0.2.0** — `tdd-gate` 0.3.0 and `mutation-check` 0.2.0. [Changes](CHANGELOG.md) · [Upgrade and rollback](docs/migration.md)
+
 Two zero-dependency, fail-open [Hermes Agent](https://hermes-agent.nousresearch.com/) plugins that enforce testing discipline via lifecycle hooks instead of relying on the LLM to remember a skill prompt:
 
 - **`tdd-gate`** (`pre_tool_call` + `post_tool_call`): catches production-code edits in repositories that already have tests, nudging the agent to load TDD discipline (default) or gating edits behind an observed failing test run (opt-in strict mode).
-- **`mutation-check`** (`transform_tool_result`): right after a green `pytest` run, copies the repository to a scratch directory, applies single-site AST mutations to the Python files edited in the session, and appends surviving mutants directly to the test output the model is about to read.
+- **`mutation-check`** (`transform_tool_result`): after a supported full-suite `pytest` invocation in an explicitly trusted root, copies the repository to a scratch directory, applies single-site AST mutations to the Python files edited in the session, and appends surviving mutants directly to the test output the model is about to read.
 
-Both plugins use the Python standard library only, never mutate the working tree, fail open on any internal error, and ship with pre-registered A/B evaluation results—including negative findings and explicit limits.
+Both plugins use the Python standard library only, apply mutations only to copies (not a sandbox), fail open on any internal error, and ship with pre-registered A/B evaluation results—including negative findings and explicit limits.
 
 ---
 
@@ -13,10 +15,10 @@ Both plugins use the Python standard library only, never mutate the working tree
 
 LLM に「TDD を守って」「テストの強さを確かめて」とスキルやプロンプトでお願いしても、肝心の編集やテスト完了の瞬間に忘れられがちです。このリポジトリは、**モデルの記憶ではなく Hermes Agent のツールフックで品質ゲートを挟む**2つのプラグインをまとめています。
 
-- **`tdd-gate`**：テストを持つリポジトリで本番コードを編集しようとした瞬間に介入します。事前登録実験の結果、毎回の RED 強制は所要時間が 2.06 倍に膨らみ見送りとなったため、**初回1回だけ止める軽量モード（`stage2: false`）**をデフォルトにしています（非等価・仕様内の生存変異体ゼロ達成率が `1/13 → 9/13`、$p=0.004$）。
-- **`mutation-check`**：`pytest` が緑になった直後、作業ツリーには一切触れずスクラッチ複製へ小さな AST 変異を1件ずつ当て、テストが気づかなかった変更（生き残り）をモデルが読むテスト出力の末尾に自動で追記します（報告到達 6/6、所要 1.6〜2.5 秒、作業ツリー汚染 0）。
+- **`tdd-gate`**：テストを持つリポジトリで本番コードを編集しようとした瞬間に介入します。事前登録実験の結果、毎回の RED 強制は所要時間が 2.06 倍に膨らみ見送りとなったため、**初回1回だけ止める軽量モード（`stage2: false`）**をデフォルトにしています。旧版の実験では、仕様内の非等価な生存変異体がゼロだった試行は `1/13 → 9/13`、所要時間の中央値は1.96倍でした。本バージョンでは同じ実験を再実施していません。
+- **`mutation-check`**：信頼するリポジトリの絶対パスを `trusted_roots` に登録すると、ルートでの全件 `pytest` 実行をきっかけに、複製上で再テストしてから変異を検査します。対象指定時は実行しません。複製は権限の隔離ではなく、テストから外部サービスなどにアクセスできます。
 
-どちらも **Python 標準ライブラリのみ・fail-open・単体テスト計 75 本つき** です。
+**更新する方へ：** Pack 0.2.0では `mutation-check` の自動検査はPOSIX環境でのみ動作し、信頼設定がなければ実行されません。[移行・復旧手順](docs/migration.md)をご覧ください。
 
 ---
 
@@ -29,7 +31,7 @@ LLM に「TDD を守って」「テストの強さを確かめて」とスキル
   [ tdd-gate ] ── pre_tool_call: block once to load TDD discipline
         │         (optional stage2: require an observed RED test run)
         ▼
-  pytest runs and passes (GREEN)
+  Supported full pytest invocation → GREEN baseline on trusted copy
         │
         ▼
   [ mutation-check ] ── transform_tool_result: copy repo to scratch,
@@ -42,24 +44,47 @@ LLM に「TDD を守って」「テストの強さを確かめて」とスキル
 
 ## Installation
 
-### Option 1: Install both via Hermes Plugin Pack (pinned by commit SHA)
+### Plugin Pack (fresh installation)
+
+For an existing installation, read the [migration guide](docs/migration.md) first. For a new installation, inspect the pinned sources before approving each plugin:
 
 ```bash
-git clone https://github.com/miwyu/hermes-test-gates.git
-hermes plugins pack show ./hermes-test-gates/hermes-pack.yaml
-hermes plugins pack install ./hermes-test-gates/hermes-pack.yaml
+git clone --branch v0.2.0 https://github.com/miwyu/hermes-test-gates.git
+cd hermes-test-gates
+hermes plugins pack show ./hermes-pack.yaml
+hermes plugins pack install ./hermes-pack.yaml
 ```
 
-### Option 2: Manual copy into `~/.hermes/plugins/`
+Configure `trusted_roots` as described below before expecting automatic mutation reports. Restart Hermes after installation.
+
+### Alternative: manual copy (fresh default profile only)
+
+Run from the root of a checkout containing the plugin versions above. Do not run these commands over an existing installation. For existing installations see [migration](docs/migration.md).
 
 ```bash
-cp -r plugins/tdd-gate ~/.hermes/plugins/tdd-gate
-cp -r plugins/mutation-check ~/.hermes/plugins/mutation-check
+(
+  set -eu
+  dest="$HOME/.hermes/plugins"
+  mkdir -p "$dest"
+  for name in tdd-gate mutation-check; do
+    if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+      echo "Existing $name: follow the migration guide instead." >&2
+      exit 1
+    fi
+  done
+  cp -R plugins/tdd-gate "$dest/tdd-gate"
+  cp -R plugins/mutation-check "$dest/mutation-check"
+)
+```
+
+Only after both copies succeed, configure trusted roots as described below, then enable the plugins:
+
+```bash
 hermes plugins enable tdd-gate
 hermes plugins enable mutation-check
 ```
 
-Restart Hermes (or Hermes Desktop) so the gateway loads the newly installed plugins.
+Restart Hermes (fully quit and reopen Desktop) to load the new code.
 
 ---
 
@@ -71,7 +96,7 @@ Restart Hermes (or Hermes Desktop) so the gateway loads the newly installed plug
 - **Scope**: Only gates production code files inside a git repository that already contains tests. Test files, documentation, config files, repositories without tests, and `~/.hermes/skills/` are exempt.
 - **Modes** (`plugins/tdd-gate/settings.json`):
   - `{"stage2": false}` (**default, nudge-only**): blocks the first production edit once per session if the `test-driven-development` skill has not been loaded, returning a concise 5-step TDD checklist and asking the agent to load the skill.
-  - `{"stage2": true}` (**opt-in strict RED window**): after the initial load gate, production edits are allowed only while the RED window is open (opened by a failing test run; closed by a passing test run).
+  - `{"stage2": true}` (**opt-in strict RED window**): after the initial load gate, production edits are allowed only while the RED window is open (opened by a failing test run; closed by a passing test run). Only JSON boolean `true` opts in. Missing, unreadable or malformed settings use nudge-only. RED/GREEN belongs to one session and Git root; the first nudge, cap and declarations remain session-wide. Use a direct terminal test command from the target repository (task cwd, `workdir` or simple `cd DIR && ...`); only simple invocations with recognized flags (e.g. `-q`) and existing in-repo paths or node IDs update the window. Package selectors (`--pyargs`), unknown options, shell expansions and complex wrappers are ignored.
 - **Escape hatches** (both logged to `~/.hermes/logs/tdd-gate.jsonl`):
   - `echo "tdd-gate refactor: <reason>"` — allows edits under GREEN until the next RED run.
   - `echo "tdd-gate off: <reason>"` — disables the gate for the remainder of the session (`off` is absorbing: a later `refactor` declaration cannot re-enable the gate).
@@ -80,22 +105,30 @@ Restart Hermes (or Hermes Desktop) so the gateway loads the newly installed plug
 ### 2. `mutation-check` (`plugins/mutation-check/`)
 
 - **Hooks**: `transform_tool_result`
-- **Scope**: Python files edited via `write_file` or `patch` inside a git repository with tests, triggered when a `pytest` command runs.
+- **Opt in per repository**: by default no project is trusted. Put `settings.json` next to the installed `mutation-check/__init__.py` before editing, for example:
+
+  ```json
+  {"trusted_roots": ["/absolute/path/to/repo"]}
+  ```
+
+  Use exact absolute Git roots, not parent folders or globs. Missing or invalid settings grant no trust.
+- **Scope**: production `.py` files edited via `write_file` or `patch` in this session. From the trusted root use `pytest`, `py.test`, `python -m pytest` or `python3 -m pytest`, optionally with separate `-q`, `-v`, `-x` flags. An unquoted `cd DIR &&` (simple ASCII paths only, no `..` components, `CDPATH`, quoting or shell expansions) or `workdir` can identify the root. A simple `import subprocess; subprocess.run(['pytest'])` with literal list arguments is also recognized. A matching pytest summary (including elapsed seconds) must also be visible; missing output, launcher errors and unsupported exit codes skip the check. This is evidence of execution, not the verdict: a separate full baseline must pass on the copy. `py.test` is an executable alias only, not a Python module. Selectors, paths, node IDs, collection/help/version flags, subdirectory runs, background commands and unsupported wrappers are skipped rather than widened.
 - **Mutation operators**: `if`/`while` condition flips (`True`/`False`), comparison operator swaps (`<`, `<=`, `>`, `>=`, `==`, `!=`, `is`, `in`), boolean operator flips (`and` ↔ `or`), numeric constants (`n -> n + 1`). Changed lines (`git diff HEAD`) are prioritized before untouched lines.
 - **Safety & time budget**:
-  - Runs on a scratch copy (`~/.hermes/cache/scratch/` by default); the working tree is never written.
+  - **Only trust code you would run repeatedly.** Mutations are written under scratch (`~/.hermes/cache/scratch/` by default), not to the checkout. This is **not a sandbox**. The interpreter, pytest plugins, `conftest.py` and tests may execute arbitrary code with the user's permissions, inherited environment (except `PYTHONPATH`), network, files, databases and API access. Copies may contain ignored/private files. Keep scratch outside the repo.
   - Skips silently if the repo exceeds 3,000 files or 30 MB, if the baseline suite fails or takes > 4.0 s, or if no `pytest` interpreter is found.
-  - Hard budget of 22.0 s (below Hermes's default 30 s hook timeout); partial results are explicitly marked `partial`.
-- **Configuration** (optional `settings.json` next to `__init__.py`):
+  - POSIX only: a 22 s deadline covers worker startup, scans, interpreter search, diffs, copying, baseline, one-at-a-time mutation checks and result delivery. The parent terminates the worker process group on deadline and leaves the original result intact. OS scheduling, blocked system calls and cleanup can add latency; this is not a real-time guarantee or containment of deliberately detached processes. Unsupported platforms and symlinked inputs are skipped.
+  - pytest exit 0 means survived; exit 1 means killed. Timeouts, other errors and unchecked candidates are separate. `partial` means the list was not completed. Only complete, conclusive runs are cached. Changes to tests or other included files invalidate that cache.
+- **Other settings**:
   - `{"enabled": false}` disables the plugin immediately without a restart.
   - Optional `"python"` and `"scratch"` keys override the interpreter path and scratch directory.
-- **Logging**: one JSON line per check in `~/.hermes/logs/mutation-check.jsonl`.
+- **Logging**: completed checks and worker timeouts go to `logs/mutation-check.jsonl` under the active Hermes home. Early skips may produce no log.
 
 ---
 
 ## Empirical Evidence (Pre-Registered A/B Evaluations)
 
-Both plugins were evaluated under pre-registered plans before adoption, rather than kept on intuition. Full tables and methodology live in [`docs/experiments.md`](docs/experiments.md).
+These results describe earlier revisions, not this release. Passing the regression suite does not establish the same effect on agent behavior. Full tables and methodology live in [`docs/experiments.md`](docs/experiments.md).
 
 | Experiment | Setup | Key Metric | Result | Decision |
 |---|---|---|---|---|
@@ -112,7 +145,7 @@ Two honest caveats from those experiments:
 
 ## Running Tests
 
-No external runtime dependencies; only `pytest` is needed for the test suites.
+The plugins use the Python standard library. To run both suites, use a POSIX host with Git and `pytest` available in the selected Python environment.
 
 ```bash
 (cd plugins/tdd-gate && pytest -q)
