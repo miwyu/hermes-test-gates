@@ -33,9 +33,9 @@ MAX_BLOCKS = 6  # per session; past this the gate fails open (logged) so a run c
 def _stage2() -> bool:
     """settings.json next to this file: {"stage2": false} = nudge-only (load gate only)."""
     try:
-        return bool(json.loads((Path(__file__).with_name("settings.json")).read_text()).get("stage2", True))
-    except Exception:
-        return True
+        return json.loads(Path(__file__).with_name("settings.json").read_text()).get("stage2") is True
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
 
 LOAD_MSG = (
     "tdd-gate: blocked once — this repo has tests and you are editing production code without the "
@@ -76,7 +76,7 @@ def _log(event: dict) -> None:
 
 def _st(sid: str) -> dict:
     with _lock:
-        return _state.setdefault(sid or "?", {"loaded": False, "nudged": False, "window": "closed",
+        return _state.setdefault(sid or "?", {"loaded": False, "nudged": False, "windows": {},
                                               "mode": "tdd", "blocks": 0})
 
 
@@ -102,7 +102,9 @@ def repo_has_tests(root: Path) -> bool:
                 break
             if n > 2000:
                 break
-        _has_tests_cache[key] = found
+        if not found:
+            return False  # A first test may appear on the very next edit.
+        _has_tests_cache[key] = True
     return _has_tests_cache[key]
 
 
@@ -180,6 +182,40 @@ def parse_verdict(output: str) -> str:
     return "none"
 
 
+def _run_root(args, task_id):
+    """Recognize one runner, optionally after a literal cd. Never guess across repos."""
+    command = args.get("command", "").strip()
+    if args.get("background") or not re.fullmatch(r"[\w./:& \t-]+", command):
+        return None
+    words = command.split()
+    cwd = _abs(args.get("workdir") or ".", task_id)
+    if words[:1] == ["cd"] and words[2:3] == ["&&"]:
+        if words[1].startswith("-") or "&" in words[1] or os.environ.get("CDPATH"):
+            return None
+        cwd = cwd / words[1]
+        words = words[3:]
+    if not words or any("&" in w for w in words) or not cwd.is_dir():
+        return None
+    if re.fullmatch(r"python[0-9.]*", Path(words[0]).name) and words[1:2] == ["-m"]:
+        words = words[2:]
+    if not words:
+        return None
+    words[0] = Path(words[0]).name
+    width = next((n for n in (3, 2, 1) if len(words) >= n and TEST_CMD.fullmatch(" ".join(words[:n]))), None)
+    if width is None:
+        return None
+    root = _git_root(cwd.resolve())
+    for arg in words[width:]:
+        if arg in {"-q", "-qq", "-x", "-v", "-vv", "-s", "--verbose", "--quiet", "--runInBand"}:
+            continue
+        if arg.startswith("-"):
+            return None
+        path = cwd / arg.split("::")[0]
+        if not path.exists() or _git_root(path.resolve()) != root:
+            return None
+    return root
+
+
 def _sid(kw: dict) -> str:
     return kw.get("session_id") or kw.get("task_id") or "?"
 
@@ -205,14 +241,17 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result=None
                 _log({"sid": _sid(kw), "event": "declare", "mode": st["mode"], "reason": d.group(2)[:200]})
                 return None
             if TEST_CMD.search(cmd):
+                root = _run_root(args, kw.get("task_id") or "")
+                if root is None:
+                    return None
                 v = parse_verdict(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
                 if v == "red":
-                    st["window"] = "open"
+                    st["windows"][root] = "open"
                     if st["mode"] == "refactor":
                         st["mode"] = "tdd"
                 elif v == "green":
-                    st["window"] = "closed"
-                _log({"sid": _sid(kw), "event": "test_run", "verdict": v, "window": st["window"]})
+                    st["windows"][root] = "closed"
+                _log({"sid": _sid(kw), "event": "test_run", "verdict": v, "root": str(root), "window": st["windows"].get(root, "closed")})
     except Exception as e:  # observer: never break the turn
         _log({"event": "error", "where": "post", "error": repr(e)[:200]})
     return None
@@ -237,8 +276,10 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
             st["blocks"] += 1
             _log({"sid": sid, "event": "block", "stage": "load", "path": path, "kind": kind})
             return {"action": "block", "message": LOAD_MSG if _stage2() else LOAD_MSG_NUDGE}
-        if not _stage2() or st["window"] == "open" or st["mode"] == "refactor":
-            _log({"sid": sid, "event": "allow", "path": path, "window": st["window"], "mode": st["mode"]})
+        root = _git_root(_abs(path, kw.get("task_id") or "").resolve().parent)
+        window = st["windows"].get(root, "closed")
+        if not _stage2() or window == "open" or st["mode"] == "refactor":
+            _log({"sid": sid, "event": "allow", "path": path, "window": window, "mode": st["mode"]})
             return None
         st["blocks"] += 1
         _log({"sid": sid, "event": "block", "stage": "red", "path": path, "kind": kind})

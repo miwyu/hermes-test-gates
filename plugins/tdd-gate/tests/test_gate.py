@@ -20,6 +20,8 @@ def repo(tmp_path, monkeypatch):
     (r / "billing.py").write_text("x=1\n"); (r / "tests" / "test_b.py").write_text("def test(): pass\n")
     (r / "README.md").write_text("hi\n")
     subprocess.run(["git", "init", "-q", str(r)], check=True)
+    monkeypatch.chdir(r)
+    (r / "x").mkdir()
     return r
 
 
@@ -153,3 +155,52 @@ def test_nudge_only_mode_off_then_refactor_does_not_bring_the_load_nudge_back(re
     run('echo "tdd-gate refactor: tidy"', "")
     assert edit(repo / "billing.py") is None                 # skill not loaded, never nudged: still no block
     assert g._st("s")["blocks"] == 0
+
+
+def test_explicit_strict_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "__file__", str(tmp_path / "__init__.py"))
+    assert not g._stage2()
+    for raw in ('{}', 'null', '{', '{"stage2":1}', '{"stage2":"true"}', '{"stage2":false}', '{"stage2":true}'):
+        (tmp_path / 'settings.json').write_text(raw)
+        assert g._stage2() is (raw == '{"stage2":true}')
+
+
+def test_late_tests(repo, tmp_path):
+    root = tmp_path / 'fresh'
+    (root / '.git').mkdir(parents=True)
+    assert edit(root / 'app.py') is None
+    (root / 'test_app.py').touch()
+    assert edit(root / 'app.py')['action'] == 'block'
+
+
+def test_repo_windows(repo, tmp_path):
+    other = tmp_path / 'other'
+    (other / '.git').mkdir(parents=True)
+    (other / 'test_b.py').touch()
+    a, b = repo / 'billing.py', other / 'b.py'
+    assert 'blocked once' in edit(a)['message']
+    run('pytest', '1 failed')
+    assert edit(a) is None
+    assert 'no failing' in edit(b)['message']
+    run('cd ../other && pytest', '1 passed')
+    assert edit(a) is None
+    g.on_post_tool_call('terminal', {'command': 'pytest', 'workdir': str(other)}, '1 failed', session_id='s')
+    assert edit(b) is None
+    assert edit(b, 'other-session')['action'] == 'block'
+    run('pytest', '1 passed')
+    assert edit(a)['action'] == 'block' and edit(b) is None
+    run('echo "tdd-gate off: done"', '')
+    assert edit(a) is edit(b) is None
+
+
+@pytest.mark.parametrize('cmd', ['pytest --pyargs other_project.tests', 'pytest --rootdir=../else',
+                                  'python -m pytest @suite.txt', 'pytest ../missing/test_other.py',
+                                  'cd . "&&" pytest', 'pytest-wrapper', 'pytest --collect-only'])
+def test_unknown_target_no_verdict(repo, cmd):
+    loaded()
+    run(cmd, '1 failed')
+    assert edit(repo / 'billing.py')['action'] == 'block'
+    run('python3 -m pytest tests/test_b.py::test', '1 failed')
+    assert edit(repo / 'billing.py') is None
+    run(cmd, '1 passed')
+    assert edit(repo / 'billing.py') is None

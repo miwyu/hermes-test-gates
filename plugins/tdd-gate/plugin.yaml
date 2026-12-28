@@ -1,9 +1,8 @@
 name: tdd-gate
-version: 0.2.3
+version: 0.3.0
 description: >-
-  Enforce TDD discipline at the moment production code is edited via Hermes tool hooks,
-  rather than relying on the model to remember a skill. Ships in nudge-only mode by default
-  with an opt-in strict RED-window mode. Stdlib only, fail-open.
+  Nudge once per session before editing production code in Git repositories with tests.
+  Optional strict mode tracks RED/GREEN by session and repository. Stdlib only, fail-open.
 author: Minamizawa Yuu (miwyu)
 license: MIT
 homepage: https://github.com/miwyu/hermes-test-gates
